@@ -9,6 +9,7 @@ import os
 import re
 import urllib.request
 import xml.etree.ElementTree as ET
+
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -23,7 +24,11 @@ NOW = dt.datetime.now(dt.timezone.utc)
 NOTE = re.compile(r'【([^】]*)】')
 SKIP = re.compile(r'質問|回答|落札|契約|結果|見積|交付図書|正誤表|その他')
 CHANGE = re.compile(r'訂正|変更|取消|中止|延期|更新')
-DATE = r'((?:20\d{2}[/.-]\d{1,2}[/.-]\d{1,2})|(?:令和\d{1,2}年\d{1,2}月\d{1,2}日))'
+
+DATE = (
+    r'((?:20\d{2}[/.-]\d{1,2}[/.-]\d{1,2})'
+    r'|(?:令和\d{1,2}年\d{1,2}月\d{1,2}日))'
+)
 
 DATE_FIELDS = ('公告日', '開札日', '参加受付期限')
 
@@ -50,7 +55,9 @@ def extract(label, s):
 
 def parse_date(item):
     try:
-        d = email.utils.parsedate_to_datetime(text(item, 'pubDate'))
+        d = email.utils.parsedate_to_datetime(
+            text(item, 'pubDate')
+        )
         return (
             d.replace(tzinfo=JST).astimezone(dt.timezone.utc)
             if d.tzinfo is None
@@ -63,12 +70,14 @@ def parse_date(item):
 def official_id(item):
     for raw in (text(item, 'link'), text(item, 'guid')):
         params = parse_qs(urlparse(raw).query)
+
         for name in (
             'ankenNo', 'anken_no', 'koujiNo',
             'kouji_no', 'bidNo', 'bid_no'
         ):
             if params.get(name):
                 return name + ':' + params[name][0]
+
     return ''
 
 
@@ -108,7 +117,9 @@ def fetch_notice_date(url):
     try:
         req = urllib.request.Request(
             url,
-            headers={'User-Agent': 'Mozilla/5.0'}
+            headers={
+                'User-Agent': 'Mozilla/5.0'
+            }
         )
 
         with urllib.request.urlopen(req, timeout=20) as response:
@@ -122,11 +133,32 @@ def fetch_notice_date(url):
 
         page_text = ' '.join(parser.parts)
 
-        # 公告日の表記揺れに対応
-        return extract(
+        # 詳細ページの公告日表記を取得
+        date = extract(
             '入札公告日|公告日|公告年月日',
             page_text
         )
+
+        if date:
+            return date
+
+        # HTML内にラベルと日付が離れている場合にも対応
+        plain = re.sub(r'\s+', ' ', page_text)
+
+        patterns = [
+            r'入札公告日.{0,50}' + DATE,
+            r'公告年月日.{0,50}' + DATE,
+            r'公告日.{0,50}' + DATE
+        ]
+
+        for pattern in patterns:
+            m = re.search(pattern, plain)
+
+            if m:
+                return m.group(1)
+
+        print(f'公告日が見つかりません: {url}')
+        return ''
 
     except Exception as e:
         print(f'公告日取得失敗: {url} / {e}')
@@ -226,6 +258,7 @@ def run(xml_bytes, state, now=NOW):
         if kind in ('change', 'cancel') and previous is None:
             continue
 
+        # 新規・変更だけでなく、既存案件も詳細ページを再確認
         f = fields(item)
 
         merged = (
@@ -247,6 +280,19 @@ def run(xml_bytes, state, now=NOW):
         )
 
         merged['状態'] = status
+
+        # 案件情報を保存
+        state['cases'][key] = merged
+
+        date_info = {
+            field: merged.get(field, '')
+            for field in DATE_FIELDS
+        }
+
+        # 過去の履歴にも日付情報を補完
+        for event in state['events']:
+            if event.get('案件ID') == key:
+                event['日付情報'] = date_info
 
         watch = (
             '案件名',
@@ -290,8 +336,6 @@ def run(xml_bytes, state, now=NOW):
         else:
             event_type = '変更'
 
-        state['cases'][key] = merged
-
         state['events'].append({
             '案件ID': key,
             '種別': event_type,
@@ -300,10 +344,7 @@ def run(xml_bytes, state, now=NOW):
             '変更内容': differences,
             '案件名': merged['案件名'],
             'URL': merged['URL'],
-            '日付情報': {
-                field: merged.get(field, '')
-                for field in DATE_FIELDS
-            }
+            '日付情報': date_info
         })
 
     state['seen_items'] = sorted(seen)
@@ -385,9 +426,10 @@ def write(state, now=NOW):
 
         date_info = e.get('日付情報', {})
 
-        # 旧形式の履歴にも対応
+        # 古い形式の履歴にも対応
         if not date_info:
             changes = e.get('変更内容', {})
+
             date_info = {
                 field: changes.get(
                     field, {}
