@@ -1,5 +1,6 @@
 
 """NEXCO paving RSS monitor. Python 3.12, standard library only."""
+
 import datetime as dt
 import email.utils
 import hashlib
@@ -8,12 +9,14 @@ import os
 import re
 import urllib.request
 import xml.etree.ElementTree as ET
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 SOURCE = 'https://contract.c-nexco.co.jp/notice/rss/construction_02.xml'
 STATE = Path(os.getenv('RSS_STATE', 'state.json'))
 OUT = Path(os.getenv('RSS_OUT', 'docs'))
+
 JST = dt.timezone(dt.timedelta(hours=9))
 NOW = dt.datetime.now(dt.timezone.utc)
 
@@ -38,7 +41,10 @@ def normalize(s):
 
 
 def extract(label, s):
-    m = re.search(r'(?:' + label + r')\s*[：:]?\s*' + DATE, s)
+    m = re.search(
+        r'(?:' + label + r')\s*[：:]?\s*' + DATE,
+        s
+    )
     return m.group(1) if m else ''
 
 
@@ -55,10 +61,12 @@ def parse_date(item):
 
 
 def official_id(item):
-    # Only recognized tender-number query parameters, never a volatile RSS GUID.
     for raw in (text(item, 'link'), text(item, 'guid')):
         params = parse_qs(urlparse(raw).query)
-        for name in ('ankenNo', 'anken_no', 'koujiNo', 'kouji_no', 'bidNo', 'bid_no'):
+        for name in (
+            'ankenNo', 'anken_no', 'koujiNo',
+            'kouji_no', 'bidNo', 'bid_no'
+        ):
             if params.get(name):
                 return name + ':' + params[name][0]
     return ''
@@ -76,26 +84,80 @@ def classify(title):
     if any(CHANGE.search(n) for n in notes):
         return 'change'
 
-    if not notes or any('入札公告' in n or '新規' in n for n in notes):
+    if not notes or any(
+        '入札公告' in n or '新規' in n for n in notes
+    ):
         return 'new'
 
     return 'ignore'
 
 
+class TextParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+def fetch_notice_date(url):
+    if not url:
+        return ''
+
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={'User-Agent': 'Mozilla/5.0'}
+        )
+
+        with urllib.request.urlopen(req, timeout=20) as response:
+            html = response.read().decode(
+                'utf-8',
+                errors='replace'
+            )
+
+        parser = TextParser()
+        parser.feed(html)
+
+        page_text = ' '.join(parser.parts)
+
+        # 公告日の表記揺れに対応
+        return extract(
+            '入札公告日|公告日|公告年月日',
+            page_text
+        )
+
+    except Exception as e:
+        print(f'公告日取得失敗: {url} / {e}')
+        return ''
+
+
 def fields(item):
     title = text(item, 'title')
     desc = text(item, 'description')
-    source_text = title + ' ' + desc
+    url = text(item, 'link')
+
+    notice_date = extract(
+        '公告日|入札公告日',
+        title + ' ' + desc
+    )
+
+    if not notice_date:
+        notice_date = fetch_notice_date(url)
 
     return {
         '案件名': NOTE.sub('', title).strip(),
-        '公告日': extract('公告日|入札公告日', source_text),
-        '開札日': extract('開札日時|開札日', desc),
+        '公告日': notice_date,
+        '開札日': extract(
+            '開札日時|開札日',
+            desc
+        ),
         '参加受付期限': extract(
             '参加受付期限|参加申請(?:書)?(?:受付)?期限|申請期限|受付期限',
             desc
         ),
-        'URL': text(item, 'link'),
+        'URL': url,
         '概要': desc
     }
 
@@ -105,7 +167,9 @@ def run(xml_bytes, state, now=NOW):
     items = root.findall('./channel/item')
 
     if not items:
-        raise ValueError('RSSにitemがありません。更新せず終了します。')
+        raise ValueError(
+            'RSSにitemがありません。更新せず終了します。'
+        )
 
     state.setdefault('cases', {})
     state.setdefault('events', [])
@@ -113,14 +177,15 @@ def run(xml_bytes, state, now=NOW):
 
     seen = set(state['seen_items'])
 
-    # Only process items that have a parseable RSS timestamp.
     for item in sorted(
         items,
-        key=lambda x: parse_date(x) or dt.datetime.min.replace(
+        key=lambda x: parse_date(x) or
+        dt.datetime.min.replace(
             tzinfo=dt.timezone.utc
         )
     ):
         published = parse_date(item)
+
         if published is None:
             continue
 
@@ -133,17 +198,24 @@ def run(xml_bytes, state, now=NOW):
         ident = official_id(item)
         norm = normalize(title)
 
+        namekey = 'name:' + hashlib.sha256(
+            norm.encode()
+        ).hexdigest()[:24]
+
         key = (
             'id:' + ident
             if ident
-            else 'name:' + hashlib.sha256(norm.encode()).hexdigest()[:24]
+            else namekey
         )
 
-        namekey = 'name:' + hashlib.sha256(norm.encode()).hexdigest()[:24]
-
-        # Reconcile name-based existing record with a later official identifier.
-        if ident and key not in state['cases'] and namekey in state['cases']:
-            state['cases'][key] = state['cases'].pop(namekey)
+        if (
+            ident
+            and key not in state['cases']
+            and namekey in state['cases']
+        ):
+            state['cases'][key] = state['cases'].pop(
+                namekey
+            )
 
             for event in state['events']:
                 if event['案件ID'] == namekey:
@@ -151,24 +223,29 @@ def run(xml_bytes, state, now=NOW):
 
         previous = state['cases'].get(key)
 
-        # Do not falsely classify an unknown old case as a new tender.
         if kind in ('change', 'cancel') and previous is None:
             continue
 
         f = fields(item)
 
-        # Preserve known values when update RSS omits them.
         merged = (
             {
                 **previous,
-                **{k: v for k, v in f.items() if v}
+                **{
+                    k: v for k, v in f.items()
+                    if v
+                }
             }
             if previous
             else f
         )
 
-        # Keep status internally for cancellation detection.
-        status = '取消' if kind == 'cancel' else '有効'
+        status = (
+            '取消'
+            if kind == 'cancel'
+            else '有効'
+        )
+
         merged['状態'] = status
 
         watch = (
@@ -188,7 +265,6 @@ def run(xml_bytes, state, now=NOW):
             if (previous or {}).get(k, '') != merged.get(k, '')
         }
 
-        # Unique source entry fingerprint; persists across runs.
         fingerprint = hashlib.sha256(
             (
                 text(item, 'guid') + '|'
@@ -224,7 +300,6 @@ def run(xml_bytes, state, now=NOW):
             '変更内容': differences,
             '案件名': merged['案件名'],
             'URL': merged['URL'],
-            # Store the latest known dates for RSS display.
             '日付情報': {
                 field: merged.get(field, '')
                 for field in DATE_FIELDS
@@ -232,14 +307,22 @@ def run(xml_bytes, state, now=NOW):
         })
 
     state['seen_items'] = sorted(seen)
+
     return state
 
 
 def write(state, now=NOW):
-    OUT.mkdir(parents=True, exist_ok=True)
+    OUT.mkdir(
+        parents=True,
+        exist_ok=True
+    )
 
     STATE.write_text(
-        json.dumps(state, ensure_ascii=False, indent=2),
+        json.dumps(
+            state,
+            ensure_ascii=False,
+            indent=2
+        ),
         encoding='utf-8'
     )
 
@@ -248,7 +331,11 @@ def write(state, now=NOW):
         ('history.json', 'events')
     ):
         (OUT / filename).write_text(
-            json.dumps(state[key], ensure_ascii=False, indent=2),
+            json.dumps(
+                state[key],
+                ensure_ascii=False,
+                indent=2
+            ),
             encoding='utf-8'
         )
 
@@ -266,8 +353,12 @@ def write(state, now=NOW):
     for k, v in channel_fields:
         ET.SubElement(ch, k).text = v
 
-    for i, e in reversed(list(enumerate(state['events']))):
-        when = dt.datetime.fromisoformat(e['検出日時'])
+    for i, e in reversed(
+        list(enumerate(state['events']))
+    ):
+        when = dt.datetime.fromisoformat(
+            e['検出日時']
+        )
 
         if when < now - dt.timedelta(days=14):
             continue
@@ -278,7 +369,9 @@ def write(state, now=NOW):
             f"【{e['種別']}】{e['案件名']}"
         )
 
-        ET.SubElement(item, 'link').text = e['URL'] or SOURCE
+        ET.SubElement(item, 'link').text = (
+            e['URL'] or SOURCE
+        )
 
         ET.SubElement(
             item,
@@ -290,14 +383,15 @@ def write(state, now=NOW):
             email.utils.format_datetime(when)
         )
 
-        # Show only available dates. Do not display "未記載" or "有効".
         date_info = e.get('日付情報', {})
 
-        # Compatibility with events created by the previous version.
+        # 旧形式の履歴にも対応
         if not date_info:
             changes = e.get('変更内容', {})
             date_info = {
-                field: changes.get(field, {}).get('変更後', '')
+                field: changes.get(
+                    field, {}
+                ).get('変更後', '')
                 for field in DATE_FIELDS
             }
 
@@ -307,8 +401,8 @@ def write(state, now=NOW):
             if date_info.get(field)
         ]
 
-        ET.SubElement(item, 'description').text = ' / '.join(
-            descriptions
+        ET.SubElement(item, 'description').text = (
+            ' / '.join(descriptions)
         )
 
     ET.indent(rss, space='  ')
@@ -322,17 +416,24 @@ def write(state, now=NOW):
 
 def main():
     state = (
-        json.loads(STATE.read_text(encoding='utf-8'))
+        json.loads(
+            STATE.read_text(encoding='utf-8')
+        )
         if STATE.exists()
         else {}
     )
 
     req = urllib.request.Request(
         SOURCE,
-        headers={'User-Agent': 'NEXCO-Paving-RSS-Monitor/1.0'}
+        headers={
+            'User-Agent': 'NEXCO-Paving-RSS-Monitor/1.0'
+        }
     )
 
-    with urllib.request.urlopen(req, timeout=30) as response:
+    with urllib.request.urlopen(
+        req,
+        timeout=30
+    ) as response:
         xml = response.read()
 
     write(run(xml, state))
