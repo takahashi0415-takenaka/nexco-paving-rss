@@ -1,3 +1,4 @@
+
 name: Update filtered tender RSS
 
 on:
@@ -19,14 +20,17 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - name: Setup Python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
@@ -34,14 +38,33 @@ jobs:
       - name: Run tests
         run: python -m unittest -v test_build test_build_west
 
-      # 中日本版（既存ファイルをそのまま使用）
+      # 中日本版RSSを生成
       - name: Build NEXCO Central RSS
         run: python build.py
 
-      # 西日本版（独立した履歴ファイル・RSS）
+      # 西日本版RSSを生成
       - name: Build NEXCO West RSS
         run: python build_west.py
 
+      # 生成されたRSSファイルを確認
+      - name: Verify RSS files
+        run: |
+          echo "=== docs folder ==="
+          ls -lah docs
+
+          test -s docs/rss.xml || {
+            echo "ERROR: rss.xml was not generated"
+            exit 1
+          }
+
+          test -s docs/west.xml || {
+            echo "ERROR: west.xml was not generated"
+            exit 1
+          }
+
+          echo "SUCCESS: Both RSS files exist."
+
+      # 履歴をリポジトリに保存
       - name: Persist history in repository
         run: |
           git config user.name "github-actions[bot]"
@@ -49,11 +72,17 @@ jobs:
           git add state.json state_west.json
           git diff --cached --quiet || (git commit -m "Update tender states and history" && git push)
 
-      - uses: actions/configure-pages@v5
+      # GitHub Pagesの設定
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
 
-      - uses: actions/upload-pages-artifact@v3
+      # docsフォルダを公開用ZIPにする
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
         with:
           path: docs
 
-      - id: deployment
+      # GitHub Pagesに公開
+      - name: Deploy to GitHub Pages
+        id: deployment
         uses: actions/deploy-pages@v4
