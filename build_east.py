@@ -3,7 +3,10 @@
 import datetime as dt
 import hashlib
 import json
+import subprocess
+import time
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from html import unescape
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -19,6 +22,37 @@ SOURCE_FEEDS = {
     "関東": "https://www.e-nexco.co.jp/bids/public_notice/const_kanto/const_kanto.xml",
     "新潟": "https://www.e-nexco.co.jp/bids/public_notice/const_niigata/const_niigata.xml",
 }
+
+
+def fetch_url(url, retries=2, timeout=15):
+    last_error = None
+    for attempt in range(retries):
+        try:
+            response = subprocess.run(
+                [
+                    "curl",
+                    "--fail",
+                    "--location",
+                    "--silent",
+                    "--show-error",
+                    "--max-time",
+                    str(timeout),
+                    "--user-agent",
+                    "Mozilla/5.0",
+                    "--header",
+                    "Accept: application/rss+xml, application/xml;q=0.9, */*;q=0.8",
+                    url,
+                ],
+                check=True,
+                capture_output=True,
+                timeout=timeout + 2,
+            )
+            return response.stdout
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+            last_error = exc
+            if attempt + 1 < retries:
+                time.sleep(2 ** attempt)
+    raise RuntimeError(f"取得失敗 ({retries}回): {last_error}") from last_error
 
 
 def is_paving(title, desc):
@@ -53,7 +87,30 @@ def run(feed_items, state, now=None):
         if key in seen:
             continue
 
-        fields = build_west.get_fields(item, branch, "入札公告")
+        link = build_west.clean(item.findtext("link", ""))
+        page = ""
+        if link:
+            try:
+                page = build_west.clean(fetch_url(link).decode("utf-8", errors="replace"))
+            except RuntimeError as exc:
+                print(f"詳細ページ取得失敗 ({link}): {exc}")
+
+        source = desc + " " + page
+        fields = {
+            "案件名": title,
+            "公告日": build_west.extract_date(
+                source, ["公告日", "公告年月日", "公示日"]
+            ),
+            "開札日": build_west.extract_date(
+                source, ["開札日", "開札日時", "入札日"]
+            ),
+            "参加受付期限": build_west.extract_date(
+                source, ["参加受付期限", "参加申請期限", "申請期限"]
+            ),
+            "施工場所": build_west.extract_location(source),
+            "発注支社": branch,
+            "URL": link,
+        }
         if fields["公告日"] != today:
             continue
 
@@ -78,13 +135,22 @@ def run(feed_items, state, now=None):
 def read_feed_items():
     all_items = []
     failures = []
-    for branch, url in SOURCE_FEEDS.items():
-        try:
-            root = ET.fromstring(build_west.fetch_url(url))
-        except Exception as exc:
-            failures.append(f"{branch}: {exc}")
-            continue
-        all_items.extend((item, branch) for item in root.findall(".//item"))
+
+    def read_feed(branch, url):
+        root = ET.fromstring(fetch_url(url))
+        return [(item, branch) for item in root.findall(".//item")]
+
+    with ThreadPoolExecutor(max_workers=max(1, len(SOURCE_FEEDS))) as executor:
+        futures = {
+            executor.submit(read_feed, branch, url): branch
+            for branch, url in SOURCE_FEEDS.items()
+        }
+        for future in as_completed(futures):
+            branch = futures[future]
+            try:
+                all_items.extend(future.result())
+            except Exception as exc:
+                failures.append(f"{branch}: {exc}")
 
     if failures:
         print("一部のNEXCO東日本RSS取得に失敗しました:")
