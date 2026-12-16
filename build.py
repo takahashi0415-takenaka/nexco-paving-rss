@@ -19,15 +19,37 @@ STATE = Path(os.getenv('RSS_STATE', 'state.json'))
 OUT = Path(os.getenv('RSS_OUT', 'docs'))
 
 JST = dt.timezone(dt.timedelta(hours=9))
-NOW = dt.datetime.now(dt.timezone.utc)
+UTC = dt.timezone.utc
 
-NOTE = re.compile(r'【([^】]*)】')
-SKIP = re.compile(r'質問|回答|落札|契約|結果|見積|交付図書|正誤表|その他')
-CHANGE = re.compile(r'訂正|変更|取消|中止|延期|更新')
+PREFECTURES = [
+    '北海道',
+    '青森県', '岩手県', '宮城県', '秋田県', '山形県', '福島県',
+    '茨城県', '栃木県', '群馬県', '埼玉県', '千葉県', '東京都',
+    '神奈川県', '新潟県', '富山県', '石川県', '福井県',
+    '山梨県', '長野県', '岐阜県', '静岡県', '愛知県',
+    '三重県', '滋賀県', '京都府', '大阪府', '兵庫県',
+    '奈良県', '和歌山県', '鳥取県', '島根県', '岡山県',
+    '広島県', '山口県', '徳島県', '香川県', '愛媛県',
+    '高知県', '福岡県', '佐賀県', '長崎県', '熊本県',
+    '大分県', '宮崎県', '鹿児島県', '沖縄県'
+]
+
+PREF_RE = re.compile('|'.join(
+    re.escape(p) for p in PREFECTURES
+))
 
 DATE = (
     r'((?:20\d{2}[/.-]\d{1,2}[/.-]\d{1,2})'
     r'|(?:令和\d{1,2}年\d{1,2}月\d{1,2}日))'
+)
+
+UPDATE_WORDS = re.compile(
+    r'訂正|変更|取消|中止|延期|更新|差替|差し替え|'
+    r'情報更新|内容修正|一部修正'
+)
+
+SKIP_WORDS = re.compile(
+    r'質問|回答|落札|契約|結果|見積|交付図書|正誤表'
 )
 
 DATE_FIELDS = ('公告日', '開札日', '参加受付期限')
@@ -39,30 +61,63 @@ def text(node, tag):
 
 
 def normalize(s):
-    s = NOTE.sub('', s)
-    return re.sub(r'[\s\u3000]+', '', s).translate(
+    return re.sub(
+        r'[\s\u3000]+',
+        '',
+        s
+    ).translate(
         str.maketrans('（）', '()')
     ).casefold()
 
 
-def extract(label, s):
+def normalize_date(value):
+    if not value:
+        return ''
+
+    value = value.strip()
+
+    m = re.search(
+        r'令和(\d{1,2})年(\d{1,2})月(\d{1,2})日',
+        value
+    )
+
+    if m:
+        year = 2018 + int(m.group(1))
+        month = int(m.group(2))
+        day = int(m.group(3))
+        return f'{year:04d}/{month:02d}/{day:02d}'
+
+    m = re.search(
+        r'(20\d{2})[/.-](\d{1,2})[/.-](\d{1,2})',
+        value
+    )
+
+    if m:
+        year, month, day = map(int, m.groups())
+        return f'{year:04d}/{month:02d}/{day:02d}'
+
+    return ''
+
+
+def extract_date(label, source):
     m = re.search(
         r'(?:' + label + r')\s*[：:]?\s*' + DATE,
-        s
+        source
     )
-    return m.group(1) if m else ''
+    return normalize_date(m.group(1)) if m else ''
 
 
 def parse_date(item):
     try:
-        d = email.utils.parsedate_to_datetime(
+        value = email.utils.parsedate_to_datetime(
             text(item, 'pubDate')
         )
-        return (
-            d.replace(tzinfo=JST).astimezone(dt.timezone.utc)
-            if d.tzinfo is None
-            else d.astimezone(dt.timezone.utc)
-        )
+
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=JST)
+
+        return value.astimezone(UTC)
+
     except (ValueError, TypeError, AttributeError):
         return None
 
@@ -81,26 +136,6 @@ def official_id(item):
     return ''
 
 
-def classify(title):
-    notes = NOTE.findall(title)
-
-    if any(SKIP.search(n) for n in notes):
-        return 'ignore'
-
-    if any(re.search(r'取消|中止', n) for n in notes):
-        return 'cancel'
-
-    if any(CHANGE.search(n) for n in notes):
-        return 'change'
-
-    if not notes or any(
-        '入札公告' in n or '新規' in n for n in notes
-    ):
-        return 'new'
-
-    return 'ignore'
-
-
 class TextParser(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -110,16 +145,14 @@ class TextParser(HTMLParser):
         self.parts.append(data)
 
 
-def fetch_notice_date(url):
+def fetch_page_text(url):
     if not url:
         return ''
 
     try:
         req = urllib.request.Request(
             url,
-            headers={
-                'User-Agent': 'Mozilla/5.0'
-            }
+            headers={'User-Agent': 'Mozilla/5.0'}
         )
 
         with urllib.request.urlopen(req, timeout=20) as response:
@@ -131,70 +164,148 @@ def fetch_notice_date(url):
         parser = TextParser()
         parser.feed(html)
 
-        page_text = ' '.join(parser.parts)
-
-        # 詳細ページの公告日表記を取得
-        date = extract(
-            '入札公告日|公告日|公告年月日',
-            page_text
+        return re.sub(
+            r'\s+',
+            ' ',
+            ' '.join(parser.parts)
         )
 
-        if date:
-            return date
-
-        # HTML内にラベルと日付が離れている場合にも対応
-        plain = re.sub(r'\s+', ' ', page_text)
-
-        patterns = [
-            r'入札公告日.{0,50}' + DATE,
-            r'公告年月日.{0,50}' + DATE,
-            r'公告日.{0,50}' + DATE
-        ]
-
-        for pattern in patterns:
-            m = re.search(pattern, plain)
-
-            if m:
-                return m.group(1)
-
-        print(f'公告日が見つかりません: {url}')
-        return ''
-
     except Exception as e:
-        print(f'公告日取得失敗: {url} / {e}')
+        print(f'詳細ページ取得失敗: {url} / {e}')
         return ''
 
 
-def fields(item):
+def extract_location(source):
+    """
+    施工場所・工事場所などの記載部分から
+    都道府県名だけを抽出する。
+    """
+
+    labels = (
+        r'施工場所|工事場所|施工箇所|工事箇所|'
+        r'施工地域|工事区域'
+    )
+
+    m = re.search(
+        r'(?:' + labels + r')\s*[：:]?\s*(.{1,600})',
+        source
+    )
+
+    if m:
+        location_text = m.group(1)
+
+        # 次の項目に移った場合はそこで区切る
+        location_text = re.split(
+            r'(?:工事概要|工事内容|工期|入札方式|'
+            r'発注機関|担当部署|契約方式|入札公告日|'
+            r'公告日|開札日時|開札日|参加受付期限)',
+            location_text
+        )[0]
+    else:
+        # 自）～至）形式にも対応
+        m = re.search(
+            r'自\s*[）)]?\s*([^。]{1,300}?)'
+            r'至\s*[）)]?\s*([^。]{1,300})',
+            source
+        )
+
+        if not m:
+            return ''
+
+        location_text = m.group(0)
+
+    found = []
+
+    for prefecture in PREF_RE.findall(location_text):
+        if prefecture not in found:
+            found.append(prefecture)
+
+    return '・'.join(found)
+
+
+def get_fields(item):
     title = text(item, 'title')
     desc = text(item, 'description')
     url = text(item, 'link')
 
-    notice_date = extract(
-        '公告日|入札公告日',
-        title + ' ' + desc
+    page_text = fetch_page_text(url)
+
+    combined = desc + ' ' + page_text
+
+    notice_date = extract_date(
+        '公告日|入札公告日|公告年月日',
+        title + ' ' + combined
     )
 
-    if not notice_date:
-        notice_date = fetch_notice_date(url)
+    location = extract_location(combined)
+
+    opening_date = extract_date(
+        '開札日時|開札日',
+        desc + ' ' + page_text
+    )
+
+    application_deadline = extract_date(
+        '参加受付期限|参加申請(?:書)?(?:受付)?期限|'
+        '申請期限|受付期限',
+        desc + ' ' + page_text
+    )
 
     return {
-        '案件名': NOTE.sub('', title).strip(),
+        '案件名': re.sub(r'【[^】]*】', '', title).strip(),
         '公告日': notice_date,
-        '開札日': extract(
-            '開札日時|開札日',
-            desc
-        ),
-        '参加受付期限': extract(
-            '参加受付期限|参加申請(?:書)?(?:受付)?期限|申請期限|受付期限',
-            desc
-        ),
+        '施工場所': location,
+        '開札日': opening_date,
+        '参加受付期限': application_deadline,
         'URL': url,
         '概要': desc
     }
 
 
-def run(xml_bytes, state, now=NOW):
+def is_paving(title, desc):
+    source = title + ' ' + desc
+
+    # 舗装関連の工事を対象とする
+    if '舗装' in source:
+        return True
+
+    # 舗装という文字がなくても明確に路面補修等と分かるもの
+    if re.search(r'路面補修|路面修繕|アスファルト舗装', source):
+        return True
+
+    return False
+
+
+def is_update(title, desc):
+    source = title + ' ' + desc
+
+    if UPDATE_WORDS.search(source):
+        return True
+
+    if SKIP_WORDS.search(source):
+        return True
+
+    return False
+
+
+def make_key(item, title):
+    ident = official_id(item)
+
+    if ident:
+        return 'id:' + ident
+
+    norm = normalize(title)
+
+    return 'name:' + hashlib.sha256(
+        norm.encode()
+    ).hexdigest()[:24]
+
+
+def run(xml_bytes, state, now=None):
+    if now is None:
+        now = dt.datetime.now(UTC)
+
+    today = now.astimezone(JST).date()
+
     root = ET.fromstring(xml_bytes)
     items = root.findall('./channel/item')
 
@@ -212,147 +323,85 @@ def run(xml_bytes, state, now=NOW):
     for item in sorted(
         items,
         key=lambda x: parse_date(x) or
-        dt.datetime.min.replace(
-            tzinfo=dt.timezone.utc
-        )
+        dt.datetime.min.replace(tzinfo=UTC)
     ):
-        published = parse_date(item)
-
-        if published is None:
-            continue
-
         title = text(item, 'title')
-        kind = classify(title)
+        desc = text(item, 'description')
+        url = text(item, 'link')
 
-        if kind == 'ignore':
+        # 舗装工事以外は除外
+        if not is_paving(title, desc):
             continue
 
-        ident = official_id(item)
-        norm = normalize(title)
-
-        namekey = 'name:' + hashlib.sha256(
-            norm.encode()
-        ).hexdigest()[:24]
-
-        key = (
-            'id:' + ident
-            if ident
-            else namekey
-        )
-
-        if (
-            ident
-            and key not in state['cases']
-            and namekey in state['cases']
-        ):
-            state['cases'][key] = state['cases'].pop(
-                namekey
-            )
-
-            for event in state['events']:
-                if event['案件ID'] == namekey:
-                    event['案件ID'] = key
-
-        previous = state['cases'].get(key)
-
-        if kind in ('change', 'cancel') and previous is None:
+        # 情報更新・訂正などは除外
+        if is_update(title, desc):
             continue
-
-        # 新規・変更だけでなく、既存案件も詳細ページを再確認
-        f = fields(item)
-
-        merged = (
-            {
-                **previous,
-                **{
-                    k: v for k, v in f.items()
-                    if v
-                }
-            }
-            if previous
-            else f
-        )
-
-        status = (
-            '取消'
-            if kind == 'cancel'
-            else '有効'
-        )
-
-        merged['状態'] = status
-
-        # 案件情報を保存
-        state['cases'][key] = merged
-
-        date_info = {
-            field: merged.get(field, '')
-            for field in DATE_FIELDS
-        }
-
-        # 過去の履歴にも日付情報を補完
-        for event in state['events']:
-            if event.get('案件ID') == key:
-                event['日付情報'] = date_info
-
-        watch = (
-            '案件名',
-            '公告日',
-            '開札日',
-            '参加受付期限',
-            '状態'
-        )
-
-        differences = {
-            k: {
-                '変更前': (previous or {}).get(k, ''),
-                '変更後': merged.get(k, '')
-            }
-            for k in watch
-            if (previous or {}).get(k, '') != merged.get(k, '')
-        }
 
         fingerprint = hashlib.sha256(
             (
                 text(item, 'guid') + '|'
-                + text(item, 'link') + '|'
+                + url + '|'
                 + title + '|'
-                + text(item, 'description') + '|'
-                + published.isoformat()
+                + desc
             ).encode()
         ).hexdigest()
 
         if fingerprint in seen:
             continue
 
-        seen.add(fingerprint)
+        fields = get_fields(item)
 
-        if not differences and previous is not None:
+        # 公告日が取得できない案件は対象外
+        if not fields['公告日']:
+            print(f"公告日不明のため除外: {title}")
             continue
 
-        if kind == 'cancel':
-            event_type = '取消'
-        elif previous is None:
-            event_type = '新規'
-        else:
-            event_type = '変更'
+        # 公告日が今日の案件だけを対象にする
+        if fields['公告日'] != today.strftime('%Y/%m/%d'):
+            continue
+
+        key = make_key(item, title)
+
+        # すでに登録済みの案件は再配信しない
+        if key in state['cases']:
+            seen.add(fingerprint)
+            continue
+
+        state['cases'][key] = {
+            **fields,
+            '状態': '有効'
+        }
+
+        date_info = {
+            field: fields.get(field, '')
+            for field in DATE_FIELDS
+        }
 
         state['events'].append({
             '案件ID': key,
-            '種別': event_type,
+            '種別': '新着',
             '検出日時': now.isoformat(),
-            '配信日時': published.isoformat(),
-            '変更内容': differences,
-            '案件名': merged['案件名'],
-            'URL': merged['URL'],
+            '配信日時': now.isoformat(),
+            '変更内容': {},
+            '案件名': fields['案件名'],
+            'URL': fields['URL'],
+            '施工場所': fields['施工場所'],
             '日付情報': date_info
         })
+
+        seen.add(fingerprint)
+
+        print(f"新着案件を追加: {fields['案件名']}")
 
     state['seen_items'] = sorted(seen)
 
     return state
 
 
-def write(state, now=NOW):
+def write(state, now=None):
+    if now is None:
+        now = dt.datetime.now(UTC)
+
     OUT.mkdir(
         parents=True,
         exist_ok=True
@@ -381,67 +430,60 @@ def write(state, now=NOW):
         )
 
     rss = ET.Element('rss', version='2.0')
-    ch = ET.SubElement(rss, 'channel')
+    channel = ET.SubElement(rss, 'channel')
 
     channel_fields = [
-        ('title', 'NEXCO中日本 舗装工事 新規公告・変更履歴'),
+        ('title', 'NEXCO中日本 舗装工事 新着入札案件'),
         ('link', SOURCE),
-        ('description', '新規・変更・取消。直近14日間に検出した通知'),
+        ('description', '公告日が本日の舗装関連工事の新着入札案件'),
         ('language', 'ja'),
         ('lastBuildDate', email.utils.format_datetime(now))
     ]
 
-    for k, v in channel_fields:
-        ET.SubElement(ch, k).text = v
+    for key, value in channel_fields:
+        ET.SubElement(channel, key).text = value
 
-    for i, e in reversed(
-        list(enumerate(state['events']))
-    ):
-        when = dt.datetime.fromisoformat(
-            e['検出日時']
-        )
+    today = now.astimezone(JST).date()
 
-        if when < now - dt.timedelta(days=14):
+    for index, event in enumerate(state['events']):
+        date_info = event.get('日付情報', {})
+
+        # 今日公告された案件だけを掲載
+        if date_info.get('公告日') != today.strftime('%Y/%m/%d'):
             continue
 
-        item = ET.SubElement(ch, 'item')
+        item = ET.SubElement(channel, 'item')
 
-        ET.SubElement(item, 'title').text = (
-            f"【{e['種別']}】{e['案件名']}"
-        )
+        ET.SubElement(item, 'title').text = event['案件名']
 
         ET.SubElement(item, 'link').text = (
-            e['URL'] or SOURCE
+            event.get('URL') or SOURCE
         )
 
         ET.SubElement(
             item,
             'guid',
             isPermaLink='false'
-        ).text = f"{e['案件ID']}-{i}"
+        ).text = f"{event['案件ID']}-{index}"
 
-        ET.SubElement(item, 'pubDate').text = (
-            email.utils.format_datetime(when)
+        detected = dt.datetime.fromisoformat(
+            event['検出日時']
         )
 
-        date_info = e.get('日付情報', {})
+        ET.SubElement(item, 'pubDate').text = (
+            email.utils.format_datetime(detected)
+        )
 
-        # 古い形式の履歴にも対応
-        if not date_info:
-            changes = e.get('変更内容', {})
+        descriptions = []
 
-            date_info = {
-                field: changes.get(
-                    field, {}
-                ).get('変更後', '')
-                for field in DATE_FIELDS
-            }
+        for field in DATE_FIELDS:
+            value = date_info.get(field, '')
+            if value:
+                descriptions.append(f'{field}: {value}')
 
-        descriptions = [
-            f'{field}: {date_info[field]}'
-            for field in DATE_FIELDS
-            if date_info.get(field)
-        ]
+        location = event.get('施工場所', '')
+        if location:
+            descriptions.append(f'施工場所: {location}')
 
         ET.SubElement(item, 'description').text = (
             ' / '.join(descriptions)
@@ -478,7 +520,12 @@ def main():
     ) as response:
         xml = response.read()
 
-    write(run(xml, state))
+    now = dt.datetime.now(UTC)
+
+    write(
+        run(xml, state, now),
+        now
+    )
 
     print(
         f"Cases: {len(state['cases'])}; "
