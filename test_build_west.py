@@ -56,6 +56,21 @@ class WestBuildTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0][1], "関西")
 
+    def test_all_feed_failures_return_no_items_instead_of_stopping_build(self):
+        feeds = {
+            "一般競争": {
+                "本社": "https://example.com/failing.xml",
+            }
+        }
+
+        with patch.object(build_west, "SOURCE_FEEDS", feeds), patch(
+            "build_west.fetch_url",
+            side_effect=RuntimeError("connection reset"),
+        ):
+            items = build_west.read_feed_items()
+
+        self.assertEqual(items, [])
+
     def test_todays_paving_feed_item_is_added(self):
         item = make_item("舗装工事", "公告日: 2026/12/16")
         with patch("build_west.fetch_page_text", return_value=""):

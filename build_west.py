@@ -268,8 +268,6 @@ def read_feed_items():
         print("一部のNEXCO西日本RSS取得に失敗しました:")
         for failure in failures:
             print("  - " + failure)
-    if not all_items and failures:
-        raise RuntimeError("NEXCO西日本RSSを1件も取得できませんでした")
     return all_items
 
 
