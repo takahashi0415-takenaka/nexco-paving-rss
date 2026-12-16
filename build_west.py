@@ -4,6 +4,8 @@ import datetime as dt
 import hashlib
 import json
 import re
+import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from html import unescape
@@ -63,13 +65,25 @@ def clean(value):
     return re.sub(r"\s+", " ", value).strip()
 
 
-def fetch_url(url):
-    request = urllib.request.Request(
-        url,
-        headers={"User-Agent": "Mozilla/5.0"}
-    )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return response.read()
+def fetch_url(url, retries=3):
+    last_error = None
+    for attempt in range(retries):
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.8",
+                "Accept-Encoding": "identity",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                return response.read()
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ConnectionResetError) as exc:
+            last_error = exc
+            if attempt + 1 < retries:
+                time.sleep(2 ** attempt)
+    raise RuntimeError(f"RSS取得失敗 ({retries}回): {last_error}") from last_error
 
 
 def fetch_page_text(url):
@@ -239,12 +253,23 @@ def run(feed_items, state, now=None):
 
 def read_feed_items():
     all_items = []
+    failures = []
     for bid_type, branches in SOURCE_FEEDS.items():
         for branch, url in branches.items():
-            xml_bytes = fetch_url(url)
-            root = ET.fromstring(xml_bytes)
+            try:
+                xml_bytes = fetch_url(url)
+                root = ET.fromstring(xml_bytes)
+            except Exception as exc:
+                failures.append(f"{bid_type}/{branch}: {exc}")
+                continue
             for item in root.findall(".//item"):
                 all_items.append((item, branch, bid_type))
+    if failures:
+        print("一部のNEXCO西日本RSS取得に失敗しました:")
+        for failure in failures:
+            print("  - " + failure)
+    if not all_items and failures:
+        raise RuntimeError("NEXCO西日本RSSを1件も取得できませんでした")
     return all_items
 
 
@@ -306,7 +331,6 @@ def main():
     try:
         feed_items = read_feed_items()
     except Exception as exc:
-        # 1本でも取得に失敗した場合は、取得漏れを防ぐため処理を失敗させる
         raise RuntimeError(f"NEXCO西日本RSSの取得に失敗しました: {exc}") from exc
 
     state_path = Path("state_west.json")

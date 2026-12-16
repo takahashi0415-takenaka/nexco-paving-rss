@@ -1,5 +1,7 @@
 import datetime as dt
+import io
 import unittest
+import xml.etree.ElementTree as ET
 from unittest.mock import patch
 from xml.sax.saxutils import escape
 
@@ -20,6 +22,40 @@ def make_item(title, desc, link="https://example.com/item/1"):
 
 
 class WestBuildTests(unittest.TestCase):
+    def test_fetch_url_retries_connection_reset(self):
+        response = io.BytesIO(b"<rss />")
+        response.close = lambda: None
+
+        with patch("build_west.time.sleep") as sleep, patch(
+            "build_west.urllib.request.urlopen",
+            side_effect=[
+                ConnectionResetError("reset"),
+                response,
+            ],
+        ):
+            result = build_west.fetch_url("https://example.com/feed.xml")
+
+        self.assertEqual(result, b"<rss />")
+        sleep.assert_called_once_with(1)
+
+    def test_partial_feed_failure_keeps_successful_feed_items(self):
+        feeds = {
+            "一般競争": {
+                "本社": "https://example.com/failing.xml",
+                "関西": "https://example.com/working.xml",
+            }
+        }
+        working_rss = b"<rss><channel><item><title>test</title></item></channel></rss>"
+
+        with patch.object(build_west, "SOURCE_FEEDS", feeds), patch(
+            "build_west.fetch_url",
+            side_effect=[RuntimeError("connection reset"), working_rss],
+        ):
+            items = build_west.read_feed_items()
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0][1], "関西")
+
     def test_todays_paving_feed_item_is_added(self):
         item = make_item("舗装工事", "公告日: 2026/12/16")
         with patch("build_west.fetch_page_text", return_value=""):
