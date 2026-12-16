@@ -1,0 +1,14 @@
+nexco-paving-rss
+│
+├── .github
+│   └── workflows
+│       └── main.yml
+│
+├── NEXCO中日本-RSS管理システム
+│   ├── build.py
+│   ├── test_build.py
+│   ├── state.json
+│   ├── rss.yml
+│   └── その他のファイル
+│
+└── README.md
