@@ -35,13 +35,16 @@ jobs:
           python-version: '3.12'
 
       - name: Run tests
-        run: python -m unittest -v test_build test_build_west
+        run: python -m unittest -v test_build test_build_west test_build_east
 
       - name: Build NEXCO Central RSS
         run: python build.py
 
       - name: Build NEXCO West RSS
         run: python build_west.py
+
+      - name: Build NEXCO East RSS
+        run: python build_east.py
 
       - name: Prepare Pages files
         run: |
@@ -50,18 +53,20 @@ jobs:
 
           cp docs/rss.xml public/rss.xml
           cp docs/west.xml public/west.xml
+          cp docs/east.xml public/east.xml
 
           echo "=== Public files ==="
           ls -lah public
 
           test -s public/rss.xml
           test -s public/west.xml
+          test -s public/east.xml
 
       - name: Persist history in repository
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state.json state_west.json
+          git add state.json state_west.json state_east.json
           git diff --cached --quiet || (git commit -m "Update tender states and history" && git push)
 
       - name: Configure GitHub Pages
