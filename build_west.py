@@ -4,10 +4,10 @@ import datetime as dt
 import hashlib
 import json
 import re
+import subprocess
 import time
-import urllib.error
-import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from html import unescape
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -65,21 +65,31 @@ def clean(value):
     return re.sub(r"\s+", " ", value).strip()
 
 
-def fetch_url(url, retries=3):
+def fetch_url(url, retries=3, timeout=15):
     last_error = None
     for attempt in range(retries):
-        request = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": "Mozilla/5.0",
-                "Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.8",
-                "Accept-Encoding": "identity",
-            },
-        )
         try:
-            with urllib.request.urlopen(request, timeout=20) as response:
-                return response.read()
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ConnectionResetError) as exc:
+            response = subprocess.run(
+                [
+                    "curl",
+                    "--fail",
+                    "--location",
+                    "--silent",
+                    "--show-error",
+                    "--max-time",
+                    str(timeout),
+                    "--user-agent",
+                    "Mozilla/5.0",
+                    "--header",
+                    "Accept: application/rss+xml, application/xml;q=0.9, */*;q=0.8",
+                    url,
+                ],
+                check=True,
+                capture_output=True,
+                timeout=timeout + 2,
+            )
+            return response.stdout
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
             last_error = exc
             if attempt + 1 < retries:
                 time.sleep(2 ** attempt)
@@ -254,16 +264,28 @@ def run(feed_items, state, now=None):
 def read_feed_items():
     all_items = []
     failures = []
-    for bid_type, branches in SOURCE_FEEDS.items():
-        for branch, url in branches.items():
+
+    def read_feed(bid_type, branch, url):
+        xml_bytes = fetch_url(url)
+        root = ET.fromstring(xml_bytes)
+        return [
+            (item, branch, bid_type)
+            for item in root.findall(".//item")
+        ]
+
+    feed_count = sum(len(branches) for branches in SOURCE_FEEDS.values())
+    with ThreadPoolExecutor(max_workers=max(1, feed_count)) as executor:
+        futures = {
+            executor.submit(read_feed, bid_type, branch, url): (bid_type, branch)
+            for bid_type, branches in SOURCE_FEEDS.items()
+            for branch, url in branches.items()
+        }
+        for future in as_completed(futures):
+            bid_type, branch = futures[future]
             try:
-                xml_bytes = fetch_url(url)
-                root = ET.fromstring(xml_bytes)
+                all_items.extend(future.result())
             except Exception as exc:
                 failures.append(f"{bid_type}/{branch}: {exc}")
-                continue
-            for item in root.findall(".//item"):
-                all_items.append((item, branch, bid_type))
     if failures:
         print("一部のNEXCO西日本RSS取得に失敗しました:")
         for failure in failures:

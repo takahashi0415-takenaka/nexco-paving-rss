@@ -1,5 +1,5 @@
 import datetime as dt
-import io
+import subprocess
 import unittest
 import xml.etree.ElementTree as ET
 from unittest.mock import patch
@@ -22,20 +22,27 @@ def make_item(title, desc, link="https://example.com/item/1"):
 
 
 class WestBuildTests(unittest.TestCase):
-    def test_fetch_url_retries_connection_reset(self):
-        response = io.BytesIO(b"<rss />")
-        response.close = lambda: None
-
+    def test_fetch_url_retries_with_a_bounded_timeout(self):
+        response = subprocess.CompletedProcess(
+            args=["curl"],
+            returncode=0,
+            stdout=b"<rss />",
+            stderr=b"",
+        )
         with patch("build_west.time.sleep") as sleep, patch(
-            "build_west.urllib.request.urlopen",
+            "build_west.subprocess.run",
             side_effect=[
-                ConnectionResetError("reset"),
+                subprocess.TimeoutExpired(cmd="curl", timeout=3),
                 response,
             ],
-        ):
-            result = build_west.fetch_url("https://example.com/feed.xml")
+        ) as run:
+            result = build_west.fetch_url(
+                "https://example.com/feed.xml",
+                timeout=1,
+            )
 
         self.assertEqual(result, b"<rss />")
+        self.assertEqual(run.call_args.kwargs["timeout"], 3)
         sleep.assert_called_once_with(1)
 
     def test_partial_feed_failure_keeps_successful_feed_items(self):
@@ -47,9 +54,14 @@ class WestBuildTests(unittest.TestCase):
         }
         working_rss = b"<rss><channel><item><title>test</title></item></channel></rss>"
 
+        def fetch(url):
+            if url.endswith("failing.xml"):
+                raise RuntimeError("connection reset")
+            return working_rss
+
         with patch.object(build_west, "SOURCE_FEEDS", feeds), patch(
             "build_west.fetch_url",
-            side_effect=[RuntimeError("connection reset"), working_rss],
+            side_effect=fetch,
         ):
             items = build_west.read_feed_items()
 

@@ -45,11 +45,24 @@ jobs:
 
       - name: Build NEXCO East RSS
         run: python build_east.py
+        continue-on-error: true
+        timeout-minutes: 3
 
       - name: Prepare Pages files
         run: |
           rm -rf public
           mkdir -p public
+
+          if [ ! -s docs/east.xml ]; then
+            cat > docs/east.xml <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <rss version="2.0"><channel>
+          <title>NEXCO東日本 舗装工事公告情報</title>
+          <link>https://www.e-nexco.co.jp/bids/public_notice/</link>
+          <description>本日公告されたNEXCO東日本の舗装関連工事</description>
+          </channel></rss>
+          XML
+          fi
 
           cp docs/rss.xml public/rss.xml
           cp docs/west.xml public/west.xml
