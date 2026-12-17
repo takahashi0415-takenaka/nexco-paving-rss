@@ -94,10 +94,12 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v4
 
-      - name: Verify published West RSS
+      - name: Verify published RSS feeds
         run: |
-          curl --fail --location --silent --show-error \
-            --retry 12 --retry-all-errors --retry-delay 10 --max-time 30 \
-            --output /tmp/west.xml \
-            https://takahashi0415-takenaka.github.io/nexco-paving-rss/west.xml
-          grep -q '<rss version="2.0">' /tmp/west.xml
+          for feed in rss west east; do
+            curl --fail --location --silent --show-error \
+              --retry 12 --retry-all-errors --retry-delay 10 --max-time 30 \
+              --output "/tmp/${feed}.xml" \
+              "https://takahashi0415-takenaka.github.io/nexco-paving-rss/${feed}.xml"
+            grep -q '<rss version="2.0">' "/tmp/${feed}.xml"
+          done
