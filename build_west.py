@@ -6,6 +6,8 @@ import json
 import re
 import subprocess
 import time
+import urllib.error
+import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from html import unescape
@@ -105,6 +107,18 @@ def fetch_url(url, retries=3, timeout=15):
                 last_error = exc
             if attempt + 1 < retries:
                 time.sleep(2 ** attempt)
+    try:
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.8",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.read()
+    except (urllib.error.URLError, OSError) as exc:
+        last_error = f"{last_error}; urllib fallback failed: {exc}"
     raise RuntimeError(f"RSS取得失敗 ({retries}回): {last_error}")
 
 

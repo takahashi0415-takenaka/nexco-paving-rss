@@ -1,4 +1,5 @@
 import datetime as dt
+from io import BytesIO
 import subprocess
 import unittest
 import xml.etree.ElementTree as ET
@@ -57,12 +58,33 @@ class WestBuildTests(unittest.TestCase):
         with patch("build_west.time.sleep"), patch(
             "build_west.subprocess.run",
             side_effect=[error, error, error],
+        ), patch(
+            "build_west.urllib.request.urlopen",
+            side_effect=build_west.urllib.error.URLError("fallback failure"),
         ):
             with self.assertRaisesRegex(
                 RuntimeError,
                 "curl exit 35: TLS handshake failed",
             ):
                 build_west.fetch_url("https://example.com/feed.xml")
+
+    def test_fetch_url_falls_back_to_urllib_when_curl_fails(self):
+        error = subprocess.CalledProcessError(
+            returncode=35,
+            cmd=["curl"],
+            stderr=b"TLS handshake failed",
+        )
+        with patch("build_west.time.sleep"), patch(
+            "build_west.subprocess.run",
+            side_effect=[error, error, error],
+        ), patch(
+            "build_west.urllib.request.urlopen",
+            return_value=BytesIO(b"<rss />"),
+        ) as urlopen:
+            result = build_west.fetch_url("https://example.com/feed.xml")
+
+        self.assertEqual(result, b"<rss />")
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 15)
 
     def test_partial_feed_failure_keeps_successful_feed_items(self):
         feeds = {
