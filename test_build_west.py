@@ -43,6 +43,9 @@ class WestBuildTests(unittest.TestCase):
 
         self.assertEqual(result, b"<rss />")
         self.assertEqual(run.call_args.kwargs["timeout"], 3)
+        retry_command = run.call_args_list[1].args[0]
+        self.assertIn("--tlsv1.2", retry_command)
+        self.assertIn("--tls-max", retry_command)
         sleep.assert_called_once_with(1)
 
     def test_partial_feed_failure_keeps_successful_feed_items(self):
@@ -68,7 +71,7 @@ class WestBuildTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0][1], "関西")
 
-    def test_all_feed_failures_return_no_items_instead_of_stopping_build(self):
+    def test_all_feed_failures_are_reported_as_an_error(self):
         feeds = {
             "一般競争": {
                 "本社": "https://example.com/failing.xml",
@@ -79,9 +82,8 @@ class WestBuildTests(unittest.TestCase):
             "build_west.fetch_url",
             side_effect=RuntimeError("connection reset"),
         ):
-            items = build_west.read_feed_items()
-
-        self.assertEqual(items, [])
+            with self.assertRaisesRegex(RuntimeError, "全て取得できません"):
+                build_west.read_feed_items()
 
     def test_todays_paving_feed_item_is_added(self):
         item = make_item("舗装工事", "公告日: 2026/12/16")

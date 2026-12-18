@@ -68,6 +68,12 @@ def clean(value):
 def fetch_url(url, retries=3, timeout=15):
     last_error = None
     for attempt in range(retries):
+        tls_options = []
+        if attempt > 0:
+            tls_options.extend(["--tlsv1.2", "--tls-max", "1.2"])
+        if attempt > 1:
+            tls_options.append("--ipv4")
+
         try:
             response = subprocess.run(
                 [
@@ -76,12 +82,14 @@ def fetch_url(url, retries=3, timeout=15):
                     "--location",
                     "--silent",
                     "--show-error",
+                    "--http1.1",
                     "--max-time",
                     str(timeout),
                     "--user-agent",
                     "Mozilla/5.0",
                     "--header",
                     "Accept: application/rss+xml, application/xml;q=0.9, */*;q=0.8",
+                    *tls_options,
                     url,
                 ],
                 check=True,
@@ -90,7 +98,11 @@ def fetch_url(url, retries=3, timeout=15):
             )
             return response.stdout
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
-            last_error = exc
+            if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+                stderr = exc.stderr.decode("utf-8", errors="replace").strip()
+                last_error = f"curl exit {exc.returncode}: {stderr}"
+            else:
+                last_error = exc
             if attempt + 1 < retries:
                 time.sleep(2 ** attempt)
     raise RuntimeError(f"RSS取得失敗 ({retries}回): {last_error}") from last_error
@@ -290,6 +302,8 @@ def read_feed_items():
         print("一部のNEXCO西日本RSS取得に失敗しました:")
         for failure in failures:
             print("  - " + failure)
+    if failures and not all_items:
+        raise RuntimeError("NEXCO西日本の公式RSSが全て取得できませんでした")
     return all_items
 
 
