@@ -11,12 +11,22 @@ import build_east
 NOW = dt.datetime(2026, 12, 16, 3, 0, tzinfo=dt.timezone.utc)
 
 
-def make_item(title, desc, link="https://example.com/item/1"):
+def make_item(
+    title,
+    desc,
+    link="https://example.com/item/1",
+    pubdate="",
+):
     xml = (
         "<item><title>" + escape(title) + "</title>"
         "<description>" + escape(desc) + "</description>"
         "<link>" + escape(link) + "</link></item>"
     )
+    if pubdate:
+        xml = xml.replace(
+            "</item>",
+            "<pubDate>" + escape(pubdate) + "</pubDate></item>",
+        )
     return ET.fromstring(xml)
 
 
@@ -48,6 +58,40 @@ class EastBuildTests(unittest.TestCase):
 
         self.assertEqual(len(state["events"]), 1)
         self.assertEqual(state["events"][0]["発注支社"], "関東")
+
+    def test_todays_feed_publication_date_is_used_for_pdf_items(self):
+        item = make_item(
+            "舗装補修工事",
+            "",
+            link="https://example.com/tender.pdf",
+            pubdate="Fri, 18 Dec 2026 09:00:00 +0900",
+        )
+        with patch("build_east.fetch_url") as fetch:
+            state = build_east.run(
+                [(item, "関東")],
+                {},
+                dt.datetime(2026, 12, 18, 3, 0, tzinfo=dt.timezone.utc),
+            )
+
+        self.assertEqual(len(state["events"]), 1)
+        self.assertEqual(state["events"][0]["日付情報"]["公告日"], "2026/12/18")
+        fetch.assert_not_called()
+
+    def test_old_feed_publication_date_is_skipped_before_detail_fetch(self):
+        item = make_item(
+            "舗装工事",
+            "",
+            pubdate="Thu, 17 Dec 2026 09:00:00 +0900",
+        )
+        with patch("build_east.fetch_url") as fetch:
+            state = build_east.run(
+                [(item, "本社")],
+                {},
+                dt.datetime(2026, 12, 18, 3, 0, tzinfo=dt.timezone.utc),
+            )
+
+        self.assertEqual(len(state["events"]), 0)
+        fetch.assert_not_called()
 
     def test_non_paving_and_update_notices_are_excluded(self):
         civil = make_item("橋梁補修工事", "公告日: 2026/12/16")

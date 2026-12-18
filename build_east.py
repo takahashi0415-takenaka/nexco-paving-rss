@@ -1,6 +1,7 @@
 """NEXCO東日本 舗装工事 RSS monitor."""
 
 import datetime as dt
+import email.utils
 import hashlib
 import json
 import subprocess
@@ -60,6 +61,33 @@ def is_paving(title, desc):
     return any(word in source for word in ("舗装", "路面補修"))
 
 
+def feed_item_date(item):
+    date_fields = (
+        "pubDate",
+        "date",
+        "{http://purl.org/dc/elements/1.1/}date",
+    )
+    for field in date_fields:
+        value = build_west.clean(item.findtext(field, ""))
+        if not value:
+            continue
+
+        try:
+            parsed = email.utils.parsedate_to_datetime(value)
+        except (TypeError, ValueError, OverflowError):
+            parsed = None
+
+        if parsed is not None:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=JST)
+            return parsed.astimezone(JST).date().strftime("%Y/%m/%d")
+
+        normalized = build_west.normalize_date(value)
+        if normalized:
+            return normalized
+    return ""
+
+
 def make_key(item, title):
     link = build_west.clean(item.findtext("link", ""))
     base = link if link else title
@@ -77,6 +105,7 @@ def run(feed_items, state, now=None):
     seen = state.setdefault("seen_items", [])
 
     candidates = []
+    skipped_old = 0
     for item, branch in feed_items:
         title = build_west.clean(item.findtext("title", ""))
         desc = build_west.clean(item.findtext("description", ""))
@@ -88,13 +117,25 @@ def run(feed_items, state, now=None):
         if key in seen:
             continue
 
-        candidates.append((item, branch, title, desc, key))
+        desc_announcement = build_west.extract_date(
+            desc, ["公告日", "公告年月日", "公示日"]
+        )
+        item_date = feed_item_date(item)
+        if desc_announcement and desc_announcement != today:
+            skipped_old += 1
+            continue
+        if not desc_announcement and item_date and item_date != today:
+            skipped_old += 1
+            continue
+
+        candidates.append((item, branch, title, desc, key, item_date))
 
     def extract_fields(candidate):
-        item, branch, title, desc, key = candidate
+        item, branch, title, desc, key, item_date = candidate
         link = build_west.clean(item.findtext("link", ""))
         page = ""
-        if link:
+        is_pdf = link.lower().split("?", 1)[0].endswith(".pdf")
+        if link and not is_pdf:
             try:
                 page = build_west.clean(
                     fetch_url(link, retries=1, timeout=10).decode(
@@ -105,11 +146,12 @@ def run(feed_items, state, now=None):
                 print(f"詳細ページ取得失敗 ({link}): {exc}")
 
         source = desc + " " + page
+        announcement = build_west.extract_date(
+            source, ["公告日", "公告年月日", "公示日"]
+        )
         fields = {
             "案件名": title,
-            "公告日": build_west.extract_date(
-                source, ["公告日", "公告年月日", "公示日"]
-            ),
+            "公告日": announcement or item_date,
             "開札日": build_west.extract_date(
                 source, ["開札日", "開札日時", "入札日"]
             ),
@@ -164,6 +206,7 @@ def run(feed_items, state, now=None):
     print(
         "東日本RSS処理結果: "
         f"取得項目={len(feed_items)}, 舗装候補={len(candidates)}, "
+        f"公告日で事前除外={skipped_old}, "
         f"公告日不明={missing_announcement_date}, "
         f"当日以外={not_today}, 当日追加={added}"
     )
