@@ -41,7 +41,19 @@ jobs:
         run: python build.py
 
       - name: Build NEXCO West RSS
+        id: west
+        continue-on-error: true
         run: python build_west.py
+
+      - name: Restore last published NEXCO West RSS if source fetch failed
+        if: steps.west.outcome == 'failure'
+        run: |
+          mkdir -p docs
+          curl --fail --location --silent --show-error \
+            --retry 3 --retry-all-errors --retry-delay 5 --max-time 30 \
+            --output docs/west.xml \
+            "https://takahashi0415-takenaka.github.io/nexco-paving-rss/west.xml"
+          test -s docs/west.xml
 
       - name: Build NEXCO East RSS
         run: python build_east.py
