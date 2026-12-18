@@ -76,6 +76,7 @@ def run(feed_items, state, now=None):
     events = state.setdefault("events", [])
     seen = state.setdefault("seen_items", [])
 
+    candidates = []
     for item, branch in feed_items:
         title = build_west.clean(item.findtext("title", ""))
         desc = build_west.clean(item.findtext("description", ""))
@@ -87,11 +88,19 @@ def run(feed_items, state, now=None):
         if key in seen:
             continue
 
+        candidates.append((item, branch, title, desc, key))
+
+    def extract_fields(candidate):
+        item, branch, title, desc, key = candidate
         link = build_west.clean(item.findtext("link", ""))
         page = ""
         if link:
             try:
-                page = build_west.clean(fetch_url(link).decode("utf-8", errors="replace"))
+                page = build_west.clean(
+                    fetch_url(link, retries=1, timeout=10).decode(
+                        "utf-8", errors="replace"
+                    )
+                )
             except RuntimeError as exc:
                 print(f"詳細ページ取得失敗 ({link}): {exc}")
 
@@ -111,7 +120,29 @@ def run(feed_items, state, now=None):
             "発注支社": branch,
             "URL": link,
         }
+        return key, fields
+
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        futures = [
+            executor.submit(extract_fields, candidate)
+            for candidate in candidates
+        ]
+        results = []
+        for future in as_completed(futures):
+            try:
+                results.append(future.result())
+            except Exception as exc:
+                print(f"東日本案件の解析に失敗しました: {exc}")
+
+    missing_announcement_date = 0
+    not_today = 0
+    added = 0
+    for key, fields in results:
+        if not fields["公告日"]:
+            missing_announcement_date += 1
+            continue
         if fields["公告日"] != today:
+            not_today += 1
             continue
 
         cases[key] = fields
@@ -128,6 +159,14 @@ def run(feed_items, state, now=None):
             "URL": fields["URL"],
         })
         seen.append(key)
+        added += 1
+
+    print(
+        "東日本RSS処理結果: "
+        f"取得項目={len(feed_items)}, 舗装候補={len(candidates)}, "
+        f"公告日不明={missing_announcement_date}, "
+        f"当日以外={not_today}, 当日追加={added}"
+    )
 
     return state
 
@@ -156,6 +195,8 @@ def read_feed_items():
         print("一部のNEXCO東日本RSS取得に失敗しました:")
         for failure in failures:
             print("  - " + failure)
+    if failures and not all_items:
+        raise RuntimeError("NEXCO東日本の公式RSSが全て取得できませんでした")
     return all_items
 
 

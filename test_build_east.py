@@ -98,6 +98,18 @@ class EastBuildTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0][1], "関東")
 
+    def test_all_feed_failures_are_reported_as_an_error(self):
+        feeds = {
+            "本社": "https://example.com/failing.xml",
+            "関東": "https://example.com/also-failing.xml",
+        }
+        with patch.object(build_east, "SOURCE_FEEDS", feeds), patch(
+            "build_east.fetch_url",
+            side_effect=RuntimeError("unavailable"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "全て取得できません"):
+                build_east.read_feed_items()
+
 
 if __name__ == "__main__":
     unittest.main()
