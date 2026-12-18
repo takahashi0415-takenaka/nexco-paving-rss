@@ -48,6 +48,22 @@ class WestBuildTests(unittest.TestCase):
         self.assertIn("--tls-max", retry_command)
         sleep.assert_called_once_with(1)
 
+    def test_fetch_url_reports_curl_stderr_after_all_retries(self):
+        error = subprocess.CalledProcessError(
+            returncode=35,
+            cmd=["curl"],
+            stderr=b"TLS handshake failed",
+        )
+        with patch("build_west.time.sleep"), patch(
+            "build_west.subprocess.run",
+            side_effect=[error, error, error],
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "curl exit 35: TLS handshake failed",
+            ):
+                build_west.fetch_url("https://example.com/feed.xml")
+
     def test_partial_feed_failure_keeps_successful_feed_items(self):
         feeds = {
             "一般競争": {

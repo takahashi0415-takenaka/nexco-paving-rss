@@ -105,7 +105,7 @@ def fetch_url(url, retries=3, timeout=15):
                 last_error = exc
             if attempt + 1 < retries:
                 time.sleep(2 ** attempt)
-    raise RuntimeError(f"RSS取得失敗 ({retries}回): {last_error}") from last_error
+    raise RuntimeError(f"RSS取得失敗 ({retries}回): {last_error}")
 
 
 def fetch_page_text(url):
