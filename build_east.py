@@ -5,6 +5,7 @@ import email.utils
 import hashlib
 import json
 import subprocess
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -58,7 +59,31 @@ def fetch_url(url, retries=2, timeout=15):
 
 def is_paving(title, desc):
     source = (title + " " + desc).replace(" ", "")
-    return any(word in source for word in ("舗装", "路面補修"))
+    return any(word in source for word in ("舗装", "アスファルト", "路面補修"))
+
+
+def extract_pdf_text(url):
+    if not url:
+        return ""
+    try:
+        pdf = fetch_url(url, retries=1, timeout=10)
+        if not pdf:
+            return ""
+        with tempfile.NamedTemporaryFile(suffix=".pdf") as temp:
+            temp.write(pdf)
+            temp.flush()
+            result = subprocess.run(
+                ["pdftotext", "-layout", temp.name, "-"],
+                check=True,
+                capture_output=True,
+                timeout=20,
+            )
+            return build_west.clean(
+                result.stdout.decode("utf-8", errors="replace")
+            )
+    except (RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        print(f"PDF取得・解析失敗 ({url}): {exc}")
+        return ""
 
 
 def feed_item_date(item):
@@ -109,8 +134,10 @@ def run(feed_items, state, now=None):
     for item, branch in feed_items:
         title = build_west.clean(item.findtext("title", ""))
         desc = build_west.clean(item.findtext("description", ""))
+        link = build_west.clean(item.findtext("link", ""))
+        is_pdf = link.lower().split("?", 1)[0].endswith(".pdf")
 
-        if not is_paving(title, desc) or build_west.is_update(title, desc):
+        if (not is_paving(title, desc) and not is_pdf) or build_west.is_update(title, desc):
             continue
 
         key = make_key(item, title)
@@ -144,8 +171,12 @@ def run(feed_items, state, now=None):
                 )
             except RuntimeError as exc:
                 print(f"詳細ページ取得失敗 ({link}): {exc}")
+        elif is_pdf and not is_paving(title, desc):
+            page = extract_pdf_text(link)
 
         source = desc + " " + page
+        if not is_paving(title, source):
+            return key, None
         announcement = build_west.extract_date(
             source, ["公告日", "公告年月日", "公示日"]
         )
@@ -180,6 +211,8 @@ def run(feed_items, state, now=None):
     not_today = 0
     added = 0
     for key, fields in results:
+        if fields is None:
+            continue
         if not fields["公告日"]:
             missing_announcement_date += 1
             continue

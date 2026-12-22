@@ -77,6 +77,26 @@ class EastBuildTests(unittest.TestCase):
         self.assertEqual(state["events"][0]["日付情報"]["公告日"], "2026/12/18")
         fetch.assert_not_called()
 
+    def test_generic_pdf_title_is_detected_from_pdf_text(self):
+        item = make_item(
+            "〇〇自動車道 管内工事",
+            "",
+            link="https://example.com/tender.pdf",
+            pubdate="Fri, 18 Dec 2026 09:00:00 +0900",
+        )
+        with patch(
+            "build_east.extract_pdf_text",
+            return_value="公告日: 2026/12/18 工事種別: 路面補修工事",
+        ):
+            state = build_east.run(
+                [(item, "東北")],
+                {},
+                dt.datetime(2026, 12, 18, 3, 0, tzinfo=dt.timezone.utc),
+            )
+
+        self.assertEqual(len(state["events"]), 1)
+        self.assertEqual(state["events"][0]["発注支社"], "東北")
+
     def test_old_feed_publication_date_is_skipped_before_detail_fetch(self):
         item = make_item(
             "舗装工事",
