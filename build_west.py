@@ -1,6 +1,7 @@
 """NEXCO西日本 舗装工事 RSS monitor."""
 
 import datetime as dt
+import email.utils
 import hashlib
 import json
 import re
@@ -199,6 +200,33 @@ def extract_location(source):
     return "・".join(found)
 
 
+def feed_item_date(item):
+    date_fields = (
+        "pubDate",
+        "date",
+        "{http://purl.org/dc/elements/1.1/}date",
+    )
+    for field in date_fields:
+        value = clean(item.findtext(field, ""))
+        if not value:
+            continue
+
+        try:
+            parsed = email.utils.parsedate_to_datetime(value)
+        except (TypeError, ValueError, OverflowError):
+            parsed = None
+
+        if parsed is not None:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=JST)
+            return parsed.astimezone(JST).date().strftime("%Y/%m/%d")
+
+        normalized = normalize_date(value)
+        if normalized:
+            return normalized
+    return ""
+
+
 def is_update(title, desc):
     if any(word in (title or "") for word in UPDATE_WORDS):
         return True
@@ -218,6 +246,8 @@ def get_fields(item, branch, bid_type):
     announcement = extract_date(
         source, ["公告日", "公告年月日", "公示日"]
     )
+    if not announcement:
+        announcement = feed_item_date(item)
     opening = extract_date(
         source, ["開札日", "開札日時", "入札日"]
     )

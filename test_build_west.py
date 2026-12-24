@@ -12,12 +12,17 @@ import build_west
 NOW = dt.datetime(2026, 12, 16, 3, 0, tzinfo=dt.timezone.utc)
 
 
-def make_item(title, desc, link="https://example.com/item/1"):
+def make_item(title, desc, link="https://example.com/item/1", pubdate=""):
     xml = (
         "<item><title>" + escape(title) + "</title>"
         "<description>" + escape(desc) + "</description>"
         "<link>" + escape(link) + "</link></item>"
     )
+    if pubdate:
+        xml = xml.replace(
+            "</item>",
+            "<pubDate>" + escape(pubdate) + "</pubDate></item>",
+        )
     import xml.etree.ElementTree as ET
     return ET.fromstring(xml)
 
@@ -148,6 +153,21 @@ class WestBuildTests(unittest.TestCase):
         with patch("build_west.fetch_page_text", return_value=""):
             state = build_west.run([(item, "本社", "一般競争")], {}, NOW)
         self.assertEqual(len(state["events"]), 0)
+
+    def test_feed_publication_date_is_used_when_announcement_is_missing(self):
+        item = make_item(
+            "舗装工事",
+            "",
+            pubdate="Wed, 16 Dec 2026 09:00:00 +0900",
+        )
+        with patch("build_west.fetch_page_text", return_value=""):
+            state = build_west.run([(item, "関西", "一般競争")], {}, NOW)
+
+        self.assertEqual(len(state["events"]), 1)
+        self.assertEqual(
+            state["events"][0]["日付情報"]["公告日"],
+            "2026/12/16",
+        )
 
     def test_reiwa_date_is_normalized(self):
         self.assertEqual(
