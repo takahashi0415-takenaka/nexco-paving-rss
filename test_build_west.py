@@ -157,10 +157,25 @@ class WestBuildTests(unittest.TestCase):
         self.assertEqual(state["events"][0]["発注支社"], "関西")
 
     def test_old_announcement_is_not_added(self):
-        item = make_item("舗装工事", "公告日: 2026/12/15")
+        item = make_item("舗装工事", "公告日: 2026/12/14")
         with patch("build_west.fetch_page_text", return_value=""):
             state = build_west.run([(item, "本社", "一般競争")], {}, NOW)
         self.assertEqual(len(state["events"]), 0)
+
+    def test_yesterday_publication_date_is_added(self):
+        item = make_item(
+            "舗装工事",
+            "",
+            pubdate="Tue, 15 Dec 2026 09:00:00 +0900",
+        )
+        with patch("build_west.fetch_page_text", return_value=""):
+            state = build_west.run([(item, "関西", "一般競争")], {}, NOW)
+
+        self.assertEqual(len(state["events"]), 1)
+        self.assertEqual(
+            state["events"][0]["日付情報"]["公告日"],
+            "2026/12/15",
+        )
 
     def test_update_notice_is_excluded(self):
         item = make_item("【訂正】舗装工事", "公告日: 2026/12/16")

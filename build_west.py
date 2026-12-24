@@ -280,6 +280,10 @@ def run(feed_items, state, now=None):
     if now is None:
         now = dt.datetime.now(dt.timezone.utc)
     today = now.astimezone(JST).date().strftime("%Y/%m/%d")
+    target_dates = {
+        today,
+        (now.astimezone(JST).date() - dt.timedelta(days=1)).strftime("%Y/%m/%d"),
+    }
 
     state = state or {}
     cases = state.setdefault("cases", {})
@@ -299,8 +303,8 @@ def run(feed_items, state, now=None):
 
         fields = get_fields(item, branch, bid_type)
 
-        # 公告日が本日と確認できた案件だけを履歴・RSSに登録
-        if fields["公告日"] != today:
+        # 公告日または公開日が本日または前日と確認できた案件だけ登録
+        if fields["公告日"] not in target_dates:
             continue
 
         cases[key] = fields
@@ -377,6 +381,10 @@ def write(state, now=None):
     if now is None:
         now = dt.datetime.now(dt.timezone.utc)
     today = now.astimezone(JST).date().strftime("%Y/%m/%d")
+    target_dates = {
+        today,
+        (now.astimezone(JST).date() - dt.timedelta(days=1)).strftime("%Y/%m/%d"),
+    }
 
     docs = Path("docs")
     docs.mkdir(exist_ok=True)
@@ -384,7 +392,7 @@ def write(state, now=None):
     items = []
     for event in state.get("events", []):
         dates = event.get("日付情報", {})
-        if dates.get("公告日") != today:
+        if dates.get("公告日") not in target_dates:
             continue
 
         title = escape(event.get("案件名", ""))
