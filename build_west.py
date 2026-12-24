@@ -87,6 +87,11 @@ def fetch_url(url, retries=3, timeout=15):
                     "--http1.1",
                     "--max-time",
                     str(timeout),
+                    "--retry",
+                    "2",
+                    "--retry-all-errors",
+                    "--retry-delay",
+                    "2",
                     "--user-agent",
                     "Mozilla/5.0",
                     "--header",
@@ -300,7 +305,7 @@ def read_feed_items():
         ]
 
     feed_count = sum(len(branches) for branches in SOURCE_FEEDS.values())
-    with ThreadPoolExecutor(max_workers=max(1, feed_count)) as executor:
+    with ThreadPoolExecutor(max_workers=3) as executor:
         futures = {
             executor.submit(read_feed, bid_type, branch, url): (bid_type, branch)
             for bid_type, branches in SOURCE_FEEDS.items()

@@ -47,6 +47,7 @@ class WestBuildTests(unittest.TestCase):
         retry_command = run.call_args_list[1].args[0]
         self.assertIn("--tlsv1.2", retry_command)
         self.assertIn("--tls-max", retry_command)
+        self.assertIn("--retry-all-errors", retry_command)
         sleep.assert_called_once_with(1)
 
     def test_fetch_url_reports_curl_stderr_after_all_retries(self):
