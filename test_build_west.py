@@ -115,6 +115,26 @@ class WestBuildTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0][1], "関西")
 
+    def test_epi_feed_prefers_http_when_adding_fallbacks(self):
+        feeds = {
+            "一般競争": {
+                "本社": "https://www.epi-asp.fwd.ne.jp/rss/test.xml",
+            }
+        }
+        rss = b"<rss><channel><item><title>test</title></item></channel></rss>"
+
+        with patch.object(build_west, "SOURCE_FEEDS", feeds), patch(
+            "build_west.fetch_url",
+            return_value=rss,
+        ) as fetch:
+            items = build_west.read_feed_items()
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(
+            fetch.call_args.args[0],
+            "http://www.epi-asp.fwd.ne.jp/rss/test.xml",
+        )
+
     def test_all_feed_failures_are_reported_as_an_error(self):
         feeds = {
             "一般競争": {

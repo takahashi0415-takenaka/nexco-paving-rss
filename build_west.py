@@ -327,7 +327,24 @@ def read_feed_items():
     failures = []
 
     def read_feed(bid_type, branch, url):
-        xml_bytes = fetch_url(url)
+        candidates = [url]
+        if url.startswith("https://www.epi-asp.fwd.ne.jp/"):
+            candidates.insert(0, url.replace(
+                "https://www.epi-asp.fwd.ne.jp/",
+                "http://www.epi-asp.fwd.ne.jp/",
+                1,
+            ))
+
+        last_error = None
+        xml_bytes = None
+        for candidate in candidates:
+            try:
+                xml_bytes = fetch_url(candidate)
+                break
+            except Exception as exc:
+                last_error = exc
+        if xml_bytes is None:
+            raise RuntimeError(f"{last_error}")
         root = ET.fromstring(xml_bytes)
         return [
             (item, branch, bid_type)
@@ -335,7 +352,7 @@ def read_feed_items():
         ]
 
     feed_count = sum(len(branches) for branches in SOURCE_FEEDS.values())
-    with ThreadPoolExecutor(max_workers=3) as executor:
+    with ThreadPoolExecutor(max_workers=1) as executor:
         futures = {
             executor.submit(read_feed, bid_type, branch, url): (bid_type, branch)
             for bid_type, branches in SOURCE_FEEDS.items()
